@@ -1,0 +1,18 @@
+# Facts about real people: local only, never commit
+notes.md
+people.md
+
+# Chat dumps, media, transcripts and send logs, if they ever land here
+wa/
+wa_media/
+transcripts.json
+*.sent.json
+*.previewed.json
+*.preview.md
+*.popup.txt
+
+# Python
+__pycache__/
+*.pyc
+.mypy_cache/
+.venv/

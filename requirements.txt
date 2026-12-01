@@ -1,0 +1,3 @@
+websocket-client>=1.9
+# Only needed for voice notes (local transcription):
+faster-whisper>=1.2
