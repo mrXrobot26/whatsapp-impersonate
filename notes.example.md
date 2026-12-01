@@ -7,6 +7,10 @@ Copy this file to `notes.md` (git ignores it). The skill reads it at the start o
 - Writes: <language and dialect, e.g. Egyptian Arabic>. English or Franco only with: <who>.
 - Anything here overrides the style rules in SKILL.md.
 
+## Mode
+- Default: approve. Change it to auto to let Claude send on its own everywhere except private chats.
+- Auto in: «<chat or group name>», «<…>».
+
 ## Private chats
 Never part of batch work; open only when the user names the chat.
 - «<chat name>»: partner.

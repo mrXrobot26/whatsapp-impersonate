@@ -2,7 +2,7 @@
 
     python -X utf8 send.py preview REPLIES [--out FILE] [--compact] [--popup]
     python -X utf8 send.py check   REPLIES [--only 0,3] [--ignore-new] [--allow-stale]
-    python -X utf8 send.py send    REPLIES [--only 0,3] [--ignore-new] [--allow-stale] [--gap 3-7]
+    python -X utf8 send.py send    REPLIES [--only 0,3] [--ignore-new] [--allow-stale] [--gap 3-7] [--auto]
     python -X utf8 send.py acks    REPLIES
 
 REPLIES is a JSON file:
@@ -29,6 +29,9 @@ send     sends the replies not sent yet, 3-7 s apart, as quoted replies; verifie
          rerun never repeats a reply. A chat where the user wrote after the dump was taken is skipped
          (answered from the phone); so is one where the other side wrote again, unless --ignore-new.
          Messages this tool sent (any *.sent.json beside REPLIES) don't count as the user's answers.
+         --auto is auto mode: the user gave the go up front, so nobody reads the drafts first. The
+         texts still need a preview, send refuses to start while any reply has a style warning, and
+         each send is logged with "auto": true.
 acks     delivery state of what was sent (1 sent, 2 delivered, 3 read, 4 played).
 """
 import argparse
@@ -401,18 +404,27 @@ def cmd_send(items, a):
     lo, hi = (float(v) for v in a.gap.split("-"))
     log = load_log(a.replies)
     todo = [x for x in selected(items, a) if log.get(x["key"], {}).get("status") not in DONE]
-    print(f"to send: {len(todo)}", flush=True)
+    print(f"to send: {len(todo)}" + (" (auto mode)" if a.auto else ""), flush=True)
     changed = [i for i in not_previewed(todo, a.replies)]
+    if changed and a.auto:
+        sys.exit(f"replies {changed} are not what the last preview checked (edited after it, or never "
+                 "previewed). Auto mode sends only previewed texts: run preview again. Nothing sent.")
     if changed:
         sys.exit(f"replies {changed} are not what the last preview showed (edited after it, or never "
                  "previewed). The user's go covers only what they saw: run preview, show it, get the go "
                  "again. Nothing sent.")
+    if a.auto:  # nobody reads these drafts first, so the style checks are the last line
+        flagged = [(x["i"], w) for x in todo for w in [warnings(x)] if w]
+        if flagged:
+            sys.exit("auto mode sends only replies with no style warnings. Fix these, or take them out "
+                     "and leave them for the user. Nothing sent.\n"
+                     + "\n".join(f"  [{i}] {'; '.join(w)}" for i, w in flagged))
     missing = [x["i"] for x in todo if x["image"] and not os.path.exists(x["image"])]
     if missing:
         sys.exit(f"image file missing for replies {missing}; nothing sent")
     for n, x in enumerate(todo):
         r = run(JS, js_arg(x, "send", a, log))
-        log[x["key"]] = {**r, "i": x["i"], "name": x["name"], "text": x["text"],
+        log[x["key"]] = {**r, "i": x["i"], "name": x["name"], "text": x["text"], "auto": a.auto,
                          "at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
         save_log(a.replies, log)
         print(line(x, r), flush=True)
@@ -438,7 +450,7 @@ def cmd_acks(items, a):
                "return ARG.map(id => { const m = C.Msg.get(id); return m ? m.ack : null; });",
                [v["id"] for v in sent])
     for v, ack in zip(sent, acks):
-        print(f"[{v['i']}] {v['name'][:26]:<26} ack={ack}")
+        print(f"[{v['i']}] {v['name'][:26]:<26} ack={ack}" + ("  (auto)" if v.get("auto") else ""))
     print("1 sent, 2 delivered, 3 read, 4 played, None = not loaded in this session")
 
 
@@ -453,6 +465,8 @@ def main():
     p.add_argument("--ignore-new", action="store_true", help="send even if the other side wrote after the dump")
     p.add_argument("--allow-stale", action="store_true", help="send even if the newest messages look unloaded")
     p.add_argument("--gap", default="3-7", help="seconds between sends, as MIN-MAX")
+    p.add_argument("--auto", action="store_true",
+                   help="send: auto mode (go given up front); refuses replies with style warnings")
     a = p.parse_args()
     items = load_items(a.replies)
     {"preview": cmd_preview, "check": cmd_check, "send": cmd_send, "acks": cmd_acks}[a.mode](items, a)

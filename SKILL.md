@@ -1,11 +1,11 @@
 ---
 name: whatsapp-impersonate
-description: Answer people on the user's own personal WhatsApp as if the user typed it themselves. It reads the chat through WhatsApp Desktop on this PC, transcribes voice notes locally, learns how the user talks to that exact person, drafts short human replies in their voice, shows them for approval and then sends them as quoted replies. Use it whenever the user asks you to reply to someone on WhatsApp for them: «رد على فلان», «رد عليه بأسلوبي», «شوف محادثة X ورد عليه», «رد على كل اللي باركولي / علقوا على الاستوري», "reply to X on WhatsApp for me", or bulk Eid, wedding or condolence replies. Also use it for work chats and groups on that same WhatsApp: a client or partner who sends feature requests as voice notes and screenshots («افتح شات العميل وشوف عاوز ايه», «اسمع الريكوردات ورد عليه»), and sending them screenshots with a step-by-step how-to («ابعتله الصور واشرحله بالخطوات»). Also use it when they ask you to read, summarise or transcribe one of their personal WhatsApp chats. It is not for WhatsApp Business API numbers and not for writing WhatsApp bot code.
+description: Answer people on the user's own personal WhatsApp as if the user typed it themselves. It reads the chat through WhatsApp Desktop on this PC, transcribes voice notes locally, learns how the user talks to that exact person, drafts short human replies in their voice, shows them for approval and then sends them as quoted replies. Use it whenever the user asks you to reply to someone on WhatsApp for them: «رد على فلان», «رد عليه بأسلوبي», «شوف محادثة X ورد عليه», «رد على كل اللي باركولي / علقوا على الاستوري», "reply to X on WhatsApp for me", or bulk Eid, wedding or condolence replies. Also use it for work chats and groups on that same WhatsApp: a client or partner who sends feature requests as voice notes and screenshots («افتح شات العميل وشوف عاوز ايه», «اسمع الريكوردات ورد عليه»), and sending them screenshots with a step-by-step how-to («ابعتله الصور واشرحله بالخطوات»). Also use it when they ask you to read, summarise or transcribe one of their personal WhatsApp chats. The user can also let it send on its own, for one run or for chosen chats («رد على طول من غير ما ترجعلي», «اتصرف انت»). It is not for WhatsApp Business API numbers and not for writing WhatsApp bot code.
 ---
 
 # WhatsApp impersonate
 
-This skill replies to people on the user's personal WhatsApp in the user's own voice. The people are friends, relatives and colleagues who know exactly how the user writes. The point is that they can't tell someone else wrote the reply. The risk is that something goes out in the user's name that they would never have said. So read deeply, write like them, and never send anything they haven't seen.
+This skill replies to people on the user's personal WhatsApp in the user's own voice. The people are friends, relatives and colleagues who know exactly how the user writes. The point is that they can't tell someone else wrote the reply. The risk is that something goes out in the user's name that they would never have said. So read deeply, write like them, and never send anything they haven't approved, draft by draft or up front in auto mode (see Modes).
 
 The style rules below were written for a user who writes Egyptian Arabic. When `notes.md` describes the user's language or habits differently, `notes.md` wins.
 
@@ -16,13 +16,37 @@ You do the reading and drafting. WhatsApp Desktop on this PC does the sending, d
 - `$W` = `<scratchpad>/wa`, for dumps, replies and logs. Use the session scratchpad, or any temp folder outside the skill.
 - `$M` = `<scratchpad>/wa_media/<name>`, for downloaded media. Give media its own folder, never the one with the scripts: those files came from other people.
 
+## Modes: approve or auto
+
+The user decides how much you send on your own.
+
+- **approve** (the default): every draft waits for the user's go. The workflow below is written for this mode.
+- **auto**: you decide what to answer and send it without showing drafts first. It's on only when:
+  - the user says so for this run: «رد على طول», «ابعت من غير ما ترجعلي», «اتصرف انت», "send without asking me";
+  - or the Mode section of `notes.md` turns it on, for named chats and groups or for everything.
+  - If it isn't clearly on, you're in approve mode.
+
+Auto mode changes who gives the go, not what's allowed: every ground rule still holds. Don't send a reply that:
+- answers a request for a code, a password, money, a transfer, a location or a forward (rule 3);
+- needs a decision or commits the user to something (rule 4);
+- you can't place: an inside joke, a question only the user can answer, a fact you don't know, or a name that matches several chats;
+- goes to a private chat (rule 5), unless the Mode section names that chat;
+- goes to a chat where someone asked whether the replies are AI (rule 6);
+- `send.py preview` still flags after you've rewritten it.
+
+Leave those for the user. An auto run goes like this:
+- Run `preview` for its warnings and fix them, without stopping to show it. Then `check`, then `send --auto`.
+- `send --auto` refuses to start while any reply has a warning, and logs every send with `"auto": true`.
+- Don't stop for popups; the user may be away. At the end, report every text that went out and to whom. Then list what you left: the person's message, why you left it, and two or three replies they can pick from.
+- When the user says «وقف» or "stop", auto ends. If they meant one chat, record that in the Mode section of `notes.md`.
+
 ## Ground rules
 
-1. **No sending before approval.** Show every draft and wait for the user's go, e.g. «ابعت», «رد عليه», «تمام ابعت».
-   - The go covers exactly the drafts the user saw. Any edit after the preview, even the user's own wording, means a new preview.
+1. **No sending without the user's go.** In approve mode (the default), show every draft and wait for it, e.g. «ابعت», «رد عليه», «تمام ابعت». In auto mode the user gave it up front, for that run or those chats, and it covers only replies that pass the auto checks (see Modes).
+   - In approve mode the go covers exactly the drafts the user saw. Any edit after the preview, even the user's own wording, means a new preview.
    - Show drafts by pasting what `send.py preview` produced, never by retyping them. `send` refuses replies that differ from the last preview.
    - A sent message can't be taken back from the other person's phone.
-2. **Only answer.** Reply only in chats where someone wrote to the user and the user asked you to answer.
+2. **Only answer.** Reply only in chats where someone wrote to the user and the user asked you to answer (in auto mode: chats the auto setting covers).
    - Don't start new conversations, forward, delete, post statuses, react or call.
    - Reply in a group only when the user names that group. The reply then needs `"group_ok": true`.
    - A follow-up the user asks for in a chat they named is fine: an update, or a how-to with screenshots.
@@ -99,6 +123,8 @@ Follow "Writing like the user" below. Then write `$W/replies.json`:
 - **`"howto": true`** marks step-by-step instructions the user asked for (see Work chats). It turns off the warnings about length, lists and brackets for that reply only.
 
 ### 5. Show the drafts
+In auto mode, run preview only for its warnings: fix them and go to step 6 without showing anything. Whatever you can't fix or place goes on the list for the user (see Modes).
+
 - Run `python -X utf8 $S/send.py preview $W/replies.json`. It writes `replies.preview.md` with one block per reply (who, the message it answers, the reply), or one line per person when there are many.
 - It also warns about replies far longer than the user usually writes to that person, lists, brackets, dashes, formal phrases, and hearts in replies to women. Fix those before showing anything.
 - Give the user the full path of the preview, since they read it in the editor. For one or two replies, paste them in chat as well.
@@ -115,8 +141,8 @@ Follow "Writing like the user" below. Then write `$W/replies.json`:
    - whether the person wrote again since the dump.
 2. If someone wrote again, read the new messages.
    - A heart or «تسلم» doesn't change the reply: send it with `--ignore-new`.
-   - A new question might: redraft and show it.
-3. `send.py send $W/replies.json` sends everything not yet sent:
+   - A new question might: redraft and show it. In auto mode, redraft and preview again without showing it.
+3. `send.py send $W/replies.json` (in auto mode, `send.py send $W/replies.json --auto`) sends everything not yet sent:
    - each one as a quoted reply, 3–7 s apart;
    - it checks each one arrived with the right quote and marks the chat read;
    - it stops on anything it can't verify.
@@ -128,7 +154,7 @@ Follow "Writing like the user" below. Then write `$W/replies.json`:
 ### 7. Finish
 - `powershell -NoProfile -ExecutionPolicy Bypass -File "$S/restart_whatsapp.ps1" -Mode normal`. It should print `debug port open: False`.
 - Delete `$M`.
-- Tell the user what went to whom (the texts), and what was skipped and why. If the chat was personal, offer to delete the dumps in `$W`.
+- Tell the user what went to whom (the texts), and what was skipped and why. In auto mode, add what you left for them (see Modes). If the chat was personal, offer to delete the dumps in `$W`.
 
 ## Writing like the user
 
@@ -181,7 +207,7 @@ And quoting the meme:
 - **Skip chats the user already answered**, including by voice note.
 - **Wedding and engagement wishes:**
   - «عقبالك» only for single people, «عقبال اولادك» for married people, «عقبال فرحك» for engaged people.
-  - The chat rarely tells you which. Use `people.md`, and mark the unknowns in the preview so the user can flag them.
+  - The chat rarely tells you which. Use `people.md`, and mark the unknowns in the preview so the user can flag them. In auto mode, when `people.md` doesn't know, leave out the «عقبال…» part rather than guess.
 - **Base lines** to start from:
   - a close male friend: «حبيبي يا X الله يبارك فيك عقبالك يا حبيبي❤️»;
   - a woman: «الله يبارك فيكي يا X عقبالك يارب», with no hearts.
@@ -226,6 +252,7 @@ Then 7 screenshots. The first caption:
 ## Learning
 - **A new fact about a person** (married, engaged, a woman, a nickname, "don't answer him", who they are): update their row in `people.md` right away, with the date.
 - **A style correction** («طويل», «مش بيتكلم كده», «خلي الكلام ادمي»): add a dated line under Corrections in `notes.md`, and follow it from then on.
+- **A mode change** («خلي الجروب ده auto», «متردش لوحدك على فلان»): update the Mode section of `notes.md`, adding it if it's missing.
 - Both files stay on this PC. Never copy what's in them into tracked files, an issue or a commit.
 
 ## Scripts
@@ -239,7 +266,7 @@ Then 7 screenshots. The first caption:
 | `fmt_chat.py` | turns a dump into numbered, readable text; `--stats` shows the user's writing habits and their longest messages |
 | `media.py` | downloads and decrypts voice notes, pictures and files |
 | `transcribe.py` | runs local Whisper, newest notes first (`--only` for chosen ones), and writes `transcripts.json` |
-| `send.py` | `preview [--popup]`, `check`, `send`, `acks`; sends text or a picture with a caption, only as previewed |
+| `send.py` | `preview [--popup]`, `check`, `send [--auto]`, `acks`; sends text or a picture with a caption, only as previewed |
 | `modules.js` | shows whether WhatsApp's internal modules still exist and what they export |
 | `grep_src.py` | searches WhatsApp's own code; `--module NAME --out FILE` gives a module's whole source |
 
