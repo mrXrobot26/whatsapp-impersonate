@@ -7,6 +7,11 @@ Copy this file to `notes.md` (git ignores it). The skill reads it at the start o
 - Writes: <language and dialect, e.g. Egyptian Arabic>. English or Franco only with: <who>.
 - Anything here overrides the style rules in SKILL.md.
 
+## The user's voice
+For voice replies. Leave it out if you don't use them.
+- ElevenLabs voice id: `<from creative_list_voices>`. Model: `eleven_v4`.
+- How they talk: <pitch and pace, words they say but never type, what made an earlier take sound wrong>.
+
 ## Mode
 - Default: approve. Change it to auto to let Claude send on its own everywhere except private chats.
 - Auto in: «<chat or group name>», «<…>».

@@ -9,10 +9,14 @@ REPLIES is a JSON file:
     {"dump": "<load_chat.js dump>",
      "replies": [{"chat": 0, "quote": 1532, "text": "..."},
                  {"chat": "<chat id>", "quote": null, "text": "...", "dump": "<other dump>", "group_ok": true},
-                 {"chat": 0, "quote": null, "image": "shots/1.png", "text": "caption, may be empty", "howto": true}]}
+                 {"chat": 0, "quote": null, "image": "shots/1.png", "text": "caption, may be empty", "howto": true},
+                 {"chat": 0, "quote": 1532, "voice": "voice/r0.mp3", "text": "the words spoken in it"}]}
 `chat` = the chat's index in the dump or its id; `quote` = the #n number from fmt_chat.py (null: no quote).
 `image` = a picture to send (path absolute or relative to REPLIES); `text` is then its caption. Replies
 go out in file order, so a text followed by its pictures arrives in that order.
+`voice` = audio in the user's own cloned voice, sent as a voice note; `text` is then the words spoken
+in it. The text is shown and logged, never sent. The user approves the recording itself, so a file
+that changes after the preview is refused, and auto mode never sends voice.
 `howto` = step-by-step instructions the user asked for: the short-line style warnings (length, list,
 brackets, full stops) are off for that reply; the others still apply.
 Mentions (groups, text replies): write `@<number>` in `text`, where the number is the member's id user
@@ -49,8 +53,9 @@ from datetime import datetime
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import voice as vo  # noqa: E402
 from cdp import run  # noqa: E402
-from fmt_chat import body, one_line  # noqa: E402
+from fmt_chat import body, is_emoji, one_line  # noqa: E402
 
 DONE = {"sent", "sent_unverified", "already_sent"}
 
@@ -85,14 +90,16 @@ const mineAfter = after.filter(m => m.id.fromMe), theirsAfter = after.filter(m =
 const info = {quote: E.quote_id ? !!q : null, group: isGroup, stale: (chat.t || 0) > newest,
               unread: chat.unreadCount || 0, mineAfter: mineAfter.map(brief), theirsAfter: theirsAfter.map(brief)};
 const same = s => String(s || '').trim() === String(E.text).trim();
-const isThis = m => E.image ? (m.type === 'image' && !!String(E.text).trim() && same(m.caption))
+// A voice note has no text to compare, so it never counts as "already sent": the log handles reruns.
+const isThis = m => E.voice ? false
+                  : E.image ? (m.type === 'image' && !!String(E.text).trim() && same(m.caption))
                             : (m.type === 'chat' && same(m.body));
 if (mineAfter.some(isThis)) return {...info, status: 'already_sent'};
 if (mineAfter.length) return {...info, status: 'you_replied'};
 if (E.quote_id && !q) return {...info, status: 'no_quote'};
 if (isGroup && !E.group_ok) return {...info, status: 'group_needs_ok'};
 // "@<number>" mentions that group member: the body keeps the number, mentionedJidList holds the wid.
-const mentionUsers = [...new Set([...String(E.text).matchAll(/@(\d{5,})/g)].map(x => x[1]))];
+const mentionUsers = E.voice ? [] : [...new Set([...String(E.text).matchAll(/@(\d{5,})/g)].map(x => x[1]))];
 const members = isGroup && chat.groupMetadata ? chat.groupMetadata.participants.getModelsArray() : [];
 const mentions = [];
 for (const u of mentionUsers) {
@@ -103,21 +110,44 @@ for (const u of mentionUsers) {
 info.mentions = mentions.map(w => w.toString());
 if (info.stale && !E.allow_stale) return {...info, status: 'stale'};
 if (theirsAfter.length && !E.allow_new) return {...info, status: 'they_wrote_again'};
-if (!(E.mode === 'send' && E.confirm === 'SEND')) return {...info, status: 'ready'};
+const sending = E.mode === 'send' && E.confirm === 'SEND';
+// The media editor's own path: OpaqueData -> prepRawMedia -> MediaPrep.sendToChat, which uploads the
+// file and then sends it. It resolves to {messageSendResult: 'OK', msg} on success. Everything up to
+// waitForPrep() stays on this PC.
+const prepare = async (f, params) => {
+  const bin = atob(f.b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const file = new File([bytes], f.name, {type: f.mime});
+  const opaque = await window.require('WAWebMediaOpaqueData').createFromData(file, file.type);
+  const prep = window.require('WAWebPrepRawMedia').prepRawMedia(opaque, params);
+  return {prep, data: await prep.waitForPrep()};
+};
+// A voice note is prepared in check too (nothing is uploaded), so a file WhatsApp would send as an
+// ordinary audio attachment is caught before the real send.
+let voicePrep = null;
+if (E.voice) {
+  if (!E.voice.b64) return {...info, status: 'no_voice_bytes'};
+  voicePrep = await prepare(E.voice, {isPtt: true});
+  const d = voicePrep.data;
+  info.voice = {type: d ? d.type : null, duration: d ? d.duration : null, ownWaveform: !!(d && d.waveform)};
+  if (!d || d.type !== 'ptt') return {...info, status: 'not_a_voice_note'};
+  if (!d.waveform) d.waveform = new Uint8Array(E.voice.waveform);
+}
+if (!sending) return {...info, status: 'ready'};
 const U = window.require('WAWebUpdateUnreadChatAction');
 const t0 = Math.floor(Date.now() / 1000) - 120;
 let sent = null, result = null;
-if (E.image) {
+if (E.voice) {
+  const res = await voicePrep.prep.sendToChat({chat, options: q ? {quotedMsg: q} : {}});
+  result = res ? res.messageSendResult : null;
+  sent = (res && res.msg) || chat.msgs.getModelsArray().find(
+    m => m.id.fromMe && m.type === 'ptt' && (m.t || 0) >= t0) || null;
+  for (let k = 0; k < 120 && sent && result === 'OK' && (sent.ack || 0) < 1; k++) await sleep(500);
+  if (sent) info.voice = {...info.voice, sentAs: sent.type, sentDuration: Number(sent.duration) || null};
+} else if (E.image) {
   if (!E.image.b64) return {...info, status: 'no_image_bytes'};
-  // The media editor's own path: OpaqueData -> prepRawMedia -> MediaPrep.sendToChat, which uploads
-  // the picture and then sends it. It resolves to {messageSendResult: 'OK', msg} on success.
-  const bin = atob(E.image.b64);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  const file = new File([bytes], E.image.name, {type: E.image.mime});
-  const opaque = await window.require('WAWebMediaOpaqueData').createFromData(file, file.type);
-  const prep = window.require('WAWebPrepRawMedia').prepRawMedia(opaque, {});
-  await prep.waitForPrep();
+  const {prep} = await prepare(E.image, {});
   const options = {};
   if (String(E.text).trim()) options.caption = E.text;
   if (q) options.quotedMsg = q;
@@ -138,7 +168,7 @@ if (E.image) {
 }
 let seen = true;
 try { await U.sendSeen({chat, afterAvailable: false}); } catch (e) { seen = String(e).slice(0, 150); }
-const status = E.image && result !== 'OK' ? 'send_failed' : (sent ? 'sent' : 'sent_unverified');
+const status = (E.image || E.voice) && result !== 'OK' ? 'send_failed' : (sent ? 'sent' : 'sent_unverified');
 const got = sent ? (sent.mentionedJidList || []).map(w => w.toString()) : [];
 return {...info, status, result, id: sent ? sent.id.toString() : null,
         ack: sent ? sent.ack : null, quoteOk: q ? (sent ? sent.quotedStanzaID === q.id.id : null) : null, seen,
@@ -180,13 +210,22 @@ def load_items(path):
         qm = c["msgs"][int(q)] if q is not None else None
         text = (r.get("text") or "").strip()
         image = r.get("image")
+        voice = r.get("voice")
+        if image and voice:
+            sys.exit(f"reply {i}: a reply is a picture or a voice note, not both")
         if image:
             image = image if os.path.isabs(image) else os.path.join(base, image)
+        elif voice:
+            voice = os.path.normpath(voice if os.path.isabs(voice) else os.path.join(base, voice))
+            if not text:
+                sys.exit(f"reply {i}: a voice reply needs `text`, the words spoken in it")
         elif not text:
             sys.exit(f"reply {i}: no text and no image")
         key = f"{c['id']}|{qm['id'] if qm else ''}|{text}"
         if image:  # text-only keys stay as they were, so old logs still match
             key += f"|img:{os.path.basename(image)}"
+        if voice:  # the recording itself is what gets approved, so its bytes are part of the key
+            key += f"|voice:{vo.fingerprint(voice)}"
         mine = [len(m["text"].split()) for m in c["msgs"] if m["me"] and m["type"] == "chat" and m.get("text", "").strip()]
         # group members' names by id number (a group message id ends with its sender's id)
         who = {m["id"].rsplit("_", 1)[-1].split("@")[0]: m["from"] for m in c["msgs"] if m.get("from")}
@@ -197,14 +236,43 @@ def load_items(path):
                            + datetime.fromtimestamp(qm["t"]).strftime("%d/%m %H:%M") + ": " + body(qm)) if qm else None,
             "text": text, "last_t": c.get("newest_t") or max((m["t"] for m in c["msgs"]), default=0),
             "group_ok": bool(r.get("group_ok")), "median_words": statistics.median(mine) if mine else None,
-            "image": image, "howto": bool(r.get("howto")),
-            "mentions": [(u, who.get(u)) for u in dict.fromkeys(re.findall(r"@(\d{5,})", text))],
+            "image": image, "voice": voice, "voice_s": vo.seconds(voice) if voice else None,
+            "howto": bool(r.get("howto")),
+            "mentions": [] if voice else [(u, who.get(u)) for u in dict.fromkeys(re.findall(r"@(\d{5,})", text))],
             "key": hashlib.sha1(key.encode("utf-8")).hexdigest()[:12],
         })
     return items
 
 
+def voice_warnings(x):
+    """Problems in a voice reply: the file, its length, and text that sounds wrong when spoken."""
+    t, w = x["text"], []
+    if not os.path.exists(x["voice"]):
+        w.append("voice file not found")
+    elif x["voice_s"] is None:
+        w.append("voice file is not readable audio")
+    elif x["voice_s"] > 45:
+        w.append(f"{x['voice_s']:.0f} s long; keep voice replies under 45 s")
+    short = sorted(set(re.findall(r"(?<!\w)[عفي](?!\w)", t)))
+    if short:
+        w.append("typed shorthand is read out as a letter: " + " ".join(f"«{c}»" for c in short))
+    if any(is_emoji(ch) for ch in t):
+        w.append("emoji in spoken text; use a tag like [laughs]")
+    if re.search(r"@\d{5,}", t):
+        w.append("a mention can't be spoken")
+    w += [f"formal «{f}»" for f in FORMAL if f in t]
+    if x["kind"] == "group" and not x["group_ok"]:
+        w.append('group chat: needs "group_ok": true')
+    return w
+
+
+def clock(s):
+    return f"{int(round(s)) // 60}:{int(round(s)) % 60:02d}" if s else "?"
+
+
 def warnings(x):
+    if x["voice"]:
+        return voice_warnings(x)
     t, w = x["text"], []
     n = len(t.split())
     med = x["median_words"]
@@ -248,6 +316,8 @@ def cmd_preview(items, a):
         img = ""
         if x["image"]:
             img = "🖼 " + os.path.basename(x["image"]) + ("" if os.path.exists(x["image"]) else " ⚠ FILE NOT FOUND")
+        if x["voice"]:
+            img = f"🎤 {os.path.basename(x['voice'])} {clock(x['voice_s'])}"
         if compact:
             lines.append(f"{x['i']}. {x['name'][:28]} ← {img + ' ' if img else ''}{one_line(x['text'])}{warn}")
         else:
@@ -255,7 +325,7 @@ def cmd_preview(items, a):
             if x["quote_view"]:
                 lines += [f"↪ {x['quote_view'][:300]}", ""]
             if img:
-                lines += [f"{img} ([open](<{x['image']}>))", ""]
+                lines += [f"{img} ([open](<{x['image'] or x['voice']}>))" + (" اسمعه قبل ما توافق" if x["voice"] else ""), ""]
             if x["mentions"]:
                 lines += [mention_line(x), ""]
             lines += ["> " + ln if ln.strip() else ">" for ln in x["text"].split("\n")]
@@ -289,6 +359,8 @@ def popup_block(items):
             head += " ↪ " + one_line(x["quote_view"])[:70]
         if x["image"]:
             head += " 🖼 " + os.path.basename(x["image"])
+        if x["voice"]:
+            head += f" 🎤 {clock(x['voice_s'])} اسمعه الأول: {x['voice']}"
         if x["mentions"]:
             head += "\n(" + mention_line(x) + ")"
         parts.append(head + "\n" + x["text"])
@@ -329,7 +401,12 @@ def js_arg(x, mode, a, log=None):
     arg = {"chat": x["chat"], "quote_id": x["quote_id"], "text": x["text"], "last_t": x["last_t"],
            "group_ok": x["group_ok"], "allow_new": bool(getattr(a, "ignore_new", False)),
            "allow_stale": bool(getattr(a, "allow_stale", False)), "mode": mode,
-           "confirm": "SEND" if mode == "send" else None, "own_ids": own, "image": None}
+           "confirm": "SEND" if mode == "send" else None, "own_ids": own, "image": None, "voice": None}
+    if x["voice"]:  # check needs the bytes too: it prepares the voice note without sending it
+        v = vo.to_voice_note(x["voice"])
+        arg["voice"] = {"name": os.path.splitext(os.path.basename(x["voice"]))[0] + ".ogg", "mime": vo.MIME,
+                        "seconds": v["seconds"], "waveform": v["waveform"],
+                        "b64": base64.b64encode(v["bytes"]).decode("ascii")}
     if x["image"]:
         arg["image"] = {"name": os.path.basename(x["image"]),
                         "mime": mimetypes.guess_type(x["image"])[0] or "image/jpeg"}
@@ -343,6 +420,10 @@ def line(x, r):
     s = f"[{x['i']}] {x['name'][:26]:<26} {r.get('status'):<16}"
     if x.get("image"):
         s += f" 🖼 {os.path.basename(x['image'])}"
+    if x.get("voice"):
+        s += f" 🎤 {os.path.basename(x['voice'])} {clock(x['voice_s'])}"
+        if r.get("voice"):
+            s += " " + json.dumps(r["voice"], ensure_ascii=False)
     if r.get("status") in ("sent", "send_failed"):
         s += f" ack={r.get('ack')} quote={r.get('quoteOk')} seen={r.get('seen')}"
         if r.get("result") is not None:
@@ -390,6 +471,8 @@ def cmd_check(items, a):
             r = {"status": "logged_" + log[x["key"]]["status"]}
         elif x["image"] and not os.path.exists(x["image"]):
             r = {"status": "no_image_file"}
+        elif x["voice"] and x["voice_s"] is None:
+            r = {"status": "no_voice_file"}
         else:
             r = run(JS, js_arg(x, "check", a, log))
         counts[r["status"]] = counts.get(r["status"], 0) + 1
@@ -413,6 +496,10 @@ def cmd_send(items, a):
         sys.exit(f"replies {changed} are not what the last preview showed (edited after it, or never "
                  "previewed). The user's go covers only what they saw: run preview, show it, get the go "
                  "again. Nothing sent.")
+    voiced = [x["i"] for x in todo if x["voice"]]
+    if a.auto and voiced:
+        sys.exit(f"replies {voiced} are voice notes. Auto mode never sends those: the user has to hear each "
+                 "one first. Send them without --auto after the user's go. Nothing sent.")
     if a.auto:  # nobody reads these drafts first, so the style checks are the last line
         flagged = [(x["i"], w) for x in todo for w in [warnings(x)] if w]
         if flagged:
@@ -422,13 +509,19 @@ def cmd_send(items, a):
     missing = [x["i"] for x in todo if x["image"] and not os.path.exists(x["image"])]
     if missing:
         sys.exit(f"image file missing for replies {missing}; nothing sent")
+    silent = [x["i"] for x in todo if x["voice"] and x["voice_s"] is None]
+    if silent:
+        sys.exit(f"voice file missing or unreadable for replies {silent}; nothing sent")
     for n, x in enumerate(todo):
         r = run(JS, js_arg(x, "send", a, log))
         log[x["key"]] = {**r, "i": x["i"], "name": x["name"], "text": x["text"], "auto": a.auto,
+                         **({"voice_file": os.path.basename(x["voice"])} if x["voice"] else {}),
                          "at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
         save_log(a.replies, log)
         print(line(x, r), flush=True)
-        if (r["status"] in ("sent_unverified", "send_failed", "no_image_bytes", "bad_mention")
+        if (r["status"] in ("sent_unverified", "send_failed", "no_image_bytes", "bad_mention",
+                            "no_voice_bytes", "not_a_voice_note")
+                or (r["status"] == "sent" and x["voice"] and (r.get("voice") or {}).get("sentAs") != "ptt")
                 or r.get("quoteOk") is False or r.get("mentionOk") is False):
             sys.exit(f"stopped at [{x['i']}] {x['name']}: {r['status']}, quoteOk={r.get('quoteOk')}, "
                      f"mentionOk={r.get('mentionOk')}. Look before going on.")
