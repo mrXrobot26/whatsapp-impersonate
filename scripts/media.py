@@ -30,15 +30,17 @@ if (ARG.maxBytes && m.size && m.size > ARG.maxBytes) return {err: `too big: ${(m
 if (!m.directPath && !m.mediaKey) return {err: 'no media on this message'};
 const D = window.require('WAWebDownloadManager').downloadManager;
 const Q = window.require('WAWebStartMediaDownloadQpl');
+// Media over about a month old is gone from the server, and waiting for the phone to send it again can hang forever.
+const within = (p, s) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error(`no answer in ${s} s`)), s * 1000))]);
 const get = () => D.downloadAndMaybeDecrypt({
   downloadQpl: Q.startMediaDownloadQpl({entryPoint: 'MediaDownload'}),
   directPath: m.directPath, encFilehash: m.encFilehash, filehash: m.filehash, mediaKey: m.mediaKey,
   mediaKeyTimestamp: m.mediaKeyTimestamp, type: m.type, mimetype: m.mimetype, signal: new AbortController().signal});
 let buf, note = null;
-try { buf = await get(); } catch (e) {
+try { buf = await within(get(), 60); } catch (e) {
   note = 'first try failed (' + String(e).slice(0, 100) + '); asked the phone to re-upload';
-  try { await m.downloadMedia({downloadEvenIfExpensive: true, rmrReason: 1, isUserInitiated: true}); } catch (e2) {}
-  try { buf = await get(); } catch (e3) { return {err: 'download failed: ' + String(e3).slice(0, 200)}; }
+  try { await within(m.downloadMedia({downloadEvenIfExpensive: true, rmrReason: 1, isUserInitiated: true}), 20); } catch (e2) {}
+  try { buf = await within(get(), 60); } catch (e3) { return {err: 'download failed: ' + String(e3).slice(0, 200)}; }
 }
 const u8 = new Uint8Array(buf);
 let s = '';
@@ -95,7 +97,7 @@ def main():
             continue
         r = run(JS, {"id": m["id"], "maxBytes": int(a.max_mb * 1e6)})
         if not r or r.get("err"):
-            print(f"#{n} {m['type']} FAILED: {r and r.get('err')}")
+            print(f"#{n} {m['type']} FAILED: {r and r.get('err')}", flush=True)
             continue
         mime = (r.get("mime") or "").split(";")[0].strip()
         ext = EXT.get(mime) or (os.path.splitext(m.get("file") or "")[1].lstrip(".") or "bin")
@@ -108,7 +110,7 @@ def main():
         path = os.path.join(a.out, fname)
         with open(path, "wb") as f:
             f.write(base64.b64decode(r["b64"]))
-        print(f"#{n} {fname}  {r['size']:,} bytes" + (f"  ({r['note']})" if r.get("note") else ""))
+        print(f"#{n} {fname}  {r['size']:,} bytes" + (f"  ({r['note']})" if r.get("note") else ""), flush=True)
 
 
 if __name__ == "__main__":

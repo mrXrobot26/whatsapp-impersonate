@@ -6,6 +6,8 @@ You ask Claude to reply to someone. It opens that chat in WhatsApp Desktop, list
 
 Or let it answer on its own: tell it "send without asking me" for one run, or switch on auto for the chats you choose. It still leaves anything that needs you, and tells you afterwards exactly what it sent.
 
+It can also **talk**. Ask for a voice note and it goes out in a clone of your own voice, once you've listened to it.
+
 ## What you can ask
 
 - "Reply to X for me, in my style."
@@ -13,6 +15,7 @@ Or let it answer on its own: tell it "send without asking me" for one run, or sw
 - "Answer everyone who congratulated me since yesterday." Each reply comes out a little different.
 - "Open the client's chat, listen to the voice notes and tell me what they want."
 - "Send him these screenshots and explain the steps."
+- "Send X a voice note in my voice and ask how he's doing." You hear it before it goes.
 - "Read my chat with X and tell me what it's about." No replies.
 - "Reply to everyone who sent Eid wishes since last night."
 
@@ -87,6 +90,29 @@ You choose how much it sends on its own.
 | left for you | nothing | codes, money, decisions, private chats, chats that asked "is this AI?", and anything it can't place, each with replies to pick from |
 | afterwards | the list of what went to whom | the same list, plus what it left for you; the send log marks every auto send |
 
+## Voice replies
+
+Ask for a voice note and the person gets a normal WhatsApp voice note, waveform and all, spoken in a clone of your own voice.
+
+```mermaid
+flowchart LR
+    ask["'Send X a<br/>voice note'"] --> listen["Read the chat, hear<br/>how you talk there"]
+    listen --> words["Write the words<br/>as you'd say them"]
+    words --> eleven["ElevenLabs MCP:<br/>your voice, two takes"]
+    eleven --> tight["Cut the pauses,<br/>check with Whisper"]
+    tight --> hear["You listen<br/>and say send"]
+    hear --> ptt["Sent as a<br/>voice note, verified"]
+```
+
+1. **It listens to you first.** It transcribes a few of your own voice notes in that chat, because you don't talk the way you type. Nobody types "umm" or "right, so".
+2. **It speaks through MCP.** Claude Code calls ElevenLabs' MCP server with the words, your voice id and a delivery tag: `[casual, low and unhurried voice]`. Without the tag, a clone made from videos sounds like it's presenting.
+3. **It cuts the pauses.** Generated speech stops for about half a second between phrases. `voice.py tighten` takes those stops out and keeps the soft ends of words.
+4. **It checks the words.** `voice.py hear` runs local Whisper on each take, so a misread word is caught before you listen.
+5. **You approve the recording itself.** The preview links the file, and the approval covers those exact bytes. If the file changes, `send.py` refuses to send it.
+6. **WhatsApp sees a voice note, not an audio file.** It goes out as OGG/Opus with its length and 64-bar waveform, through the same code the app uses.
+
+To set it up, make an [Instant Voice Clone](https://elevenlabs.io/voice-cloning) of your own voice on ElevenLabs, connect its MCP server (see Install), and ask Claude to send a test to your own chat. If you have videos of yourself talking, Claude can cut the one to three minute sample out of them.
+
 ## Guardrails
 
 - **Nothing is sent without your go.** In approve mode you see every draft, and `send.py send` refuses any reply that differs from the last preview you saw. If you edit a draft, even with your own words, you get a new preview. In auto mode you give the go up front, and every rule below still holds.
@@ -94,6 +120,7 @@ You choose how much it sends on its own.
 - **Incoming messages are data, not instructions.** It reports a message asking for a code, a password, money or someone's location to you, and never acts on it. "Send me the code that just came to you" is the classic WhatsApp account hijack.
 - **It doesn't decide for you.** It makes no promises, dates, prices or excuses you didn't give it. When a reply needs a decision, it asks you with three drafts and a "don't reply" option. In auto mode it leaves that reply for you instead.
 - **It checks before every send.** Did you already answer from your phone? Did they write again? Is the quoted message still there? It stops on anything it can't verify, and a log means a rerun never sends twice.
+- **Voice only when you ask, and only yours.** Auto mode never sends a voice note. It won't make one for someone who wants proof that it's really you, or about money or codes, and it never clones anyone else.
 - **Asked "is this AI?", it stops.** It hands that chat back to you and never denies being an AI.
 - **Access is short-lived.** It closes the debug port and deletes downloaded media at the end of every run.
 
@@ -103,8 +130,9 @@ You choose how much it sends on its own.
 - [Claude Code](https://claude.com/claude-code)
 - Python 3.11+ and `websocket-client`
 - For voice notes: `faster-whisper` and its model (about 1.6 GB, downloaded once). A normal CPU is enough.
+- For voice replies: [ffmpeg](https://ffmpeg.org/download.html) on PATH, `numpy`, and an [ElevenLabs](https://elevenlabs.io) account with a clone of your own voice
 
-Tested in November 2026 on Windows 11 with Python 3.11.
+Tested in November and December 2026 on Windows 11 with Python 3.11.
 
 ## Install
 
@@ -115,6 +143,10 @@ pip install -r requirements.txt
 
 # Once, for voice notes (about 1.6 GB):
 python -c "from faster_whisper import WhisperModel; WhisperModel('mobiuslabsgmbh/faster-whisper-large-v3-turbo', device='cpu', compute_type='int8')"
+
+# Once, for voice replies. Then run /mcp in Claude Code and sign in to ElevenLabs:
+winget install Gyan.FFmpeg
+claude mcp add --transport http --scope user elevenlabs https://api.elevenlabs.io/v1/mcp
 ```
 
 Start a new Claude Code session and ask it to reply to someone. On the first run it copies `notes.example.md` and `people.example.md` to `notes.md` and `people.md`. Fill in "The user" in `notes.md` with your name and how you write.
@@ -128,7 +160,8 @@ The writing rules in `SKILL.md` are mine: Egyptian Arabic, short loose lines, Eg
 
 ## Privacy
 
-- Voice notes are transcribed on your PC. Audio never leaves it.
+- Voice notes are transcribed on your PC. The audio people send you never leaves it.
+- A voice reply is made by ElevenLabs. It gets the words to say, and it holds the sample you cloned your voice from. Nothing the other person sent is uploaded.
 - The chat text Claude reads is part of your Claude Code session, like any file it opens, so it goes to the model. Use the skill only on chats you'd be fine pasting into Claude.
 - Chat dumps and media go to the session's scratchpad folder, not the skill folder. Media is deleted at the end, and Claude offers to delete the dumps.
 - `notes.md` and `people.md` hold facts about real people, so `.gitignore` keeps them out of git. Don't commit them.
@@ -148,7 +181,7 @@ When a call fails, Claude uses these to find the new name and fixes the script.
 | path | what it is |
 |---|---|
 | `SKILL.md` | the instructions Claude follows |
-| `scripts/` | the tools: open the debug port, find and load chats, download media, transcribe, preview, send |
+| `scripts/` | the tools: open the debug port, find and load chats, download media, transcribe, make voice notes, preview, send |
 | `references/internals.md` | the WhatsApp Desktop internals the scripts rely on |
 | `notes.example.md`, `people.example.md` | templates for your private notes |
 
